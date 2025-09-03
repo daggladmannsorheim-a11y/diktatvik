@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="no">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Diktat – rettskriving</title>
+<style>
+  :root{--fg:#0b1020;--muted:#6b7280;--ok:#16a34a;--bad:#dc2626;--bg:#ffffff;--card:#f8fafc;--border:#e5e7eb}
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,-apple-system,Segoe UI,Roboto,Arial}
+  .wrap{max-width:720px;margin:0 auto;padding:24px 16px}
+  h1{margin:.2rem 0 1rem;font-size:1.4rem}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .btn{appearance:none;border:1px solid var(--border);background:#111827;color:#fff;border-radius:10px;padding:10px 14px;font-weight:600;cursor:pointer}
+  .btn.secondary{background:#fff;color:#111827}
+  .btn:disabled{opacity:.6;cursor:not-allowed}
+  .input{flex:1;min-width:200px;border:1px solid var(--border);border-radius:10px;padding:10px 12px;font-size:1rem}
+  .hint{color:var(--muted);font-size:.92rem}
+  .status{min-height:1.4em;margin:.4rem 0}
+  .ok{color:var(--ok);font-weight:600}
+  .bad{color:var(--bad);font-weight:600}
+  .counts{display:flex;gap:16px;margin-top:6px;color:#111827}
+  details{margin-top:10px}
+  select{border:1px solid var(--border);border-radius:8px;padding:8px;background:#fff}
+  label{font-size:.95rem}
+  .fasit{font-family:ui-monospace,Menlo,Consolas; background:#fff; border:1px dashed var(--border); border-radius:8px; padding:6px 8px; display:inline-block}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🗣️ Diktat – rettskriving</h1>
+
+  <div class="card" aria-label="Diktat">
+    <div class="row" style="margin-bottom:8px">
+      <button class="btn" id="btnHear">🎧 Spill av ord</button>
+      <button class="btn secondary" id="btnNext">Neste ord</button>
+    </div>
+
+    <div class="row" style="margin-bottom:8px">
+      <input id="answer" class="input" placeholder="Skriv ordet her og trykk Enter" autocomplete="off" />
+      <button class="btn" id="btnSubmit">Sjekk</button>
+    </div>
+
+    <div class="status" id="status" aria-live="polite"></div>
+    <div class="counts"><div>Riktige: <b id="okCount">0</b></div><div>Feil: <b id="badCount">0</b></div></div>
+
+    <details>
+      <summary>Innstillinger</summary>
+      <div class="row" style="margin-top:10px">
+        <label for="category">Kategori:</label>
+        <select id="category">
+          <option value="mix">Blandet (alle)</option>
+          <option value="orddeling">Orddeling / sammensetning</option>
+          <option value="feilstaving">Feilstaving</option>
+          <option value="diakritikk">Diakritikk (æ/ø/å)</option>
+          <option value="stor">Stor/liten bokstav</option>
+        </select>
+        <label class="row" style="gap:6px;margin-left:8px">
+          <input type="checkbox" id="showAnswer"> Vis fasit (lærer)
+        </label>
+      </div>
+      <p class="hint" id="ruleHint">I «Stor/liten bokstav» må store/små stemme nøyaktig. I de andre kategoriene ignoreres store/små.</p>
+      <p class="hint">Tips: Første gang må du ofte trykke «Spill av ord» for å aktivere stemmen i nettleseren.</p>
+    </details>
+
+    <p id="fasit" style="display:none;margin-top:8px">Fasit: <span class="fasit" id="fasitText"></span></p>
+  </div>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  // --- Ordlistene (fra elevens faktiske feil) ---
+  const WORDS = {
+    orddeling: ["klikker-mattespill", "mattestykke", "klikkpoeng"],
+    feilstaving: ["skjønner", "knapp", "konfetti", "skal"],
+    diakritikk: ["åpner", "være"],
+    stor: ["Elon Musk", "CEO", "kr"],
+  };
+  const ALL = [...WORDS.orddeling, ...WORDS.feilstaving, ...WORDS.diakritikk, ...WORDS.stor];
+
+  // --- Elementer ---
+  const btnHear = document.getElementById("btnHear");
+  const btnNext = document.getElementById("btnNext");
+  const btnSubmit = document.getElementById("btnSubmit");
+  const input = document.getElementById("answer");
+  const status = document.getElementById("status");
+  const okCountEl = document.getElementById("okCount");
+  const badCountEl = document.getElementById("badCount");
+  const categorySel = document.getElementById("category");
+  const showAnswer = document.getElementById("showAnswer");
+  const fasitWrap = document.getElementById("fasit");
+  const fasitText = document.getElementById("fasitText");
+  const ruleHint = document.getElementById("ruleHint");
+
+  // --- Tilstand ---
+  let currentWord = null;
+  let corrects = 0, wrongs = 0;
+
+  // --- Hjelp ---
+  function pickWord(){
+    const cat = categorySel.value;
+    const list = (cat === "mix") ? ALL : WORDS[cat] || [];
+    return list[Math.floor(Math.random()*list.length)];
+  }
+  function normalize(s){ return (s||"").trim().replace(/\s+/g,' '); }
+  function esc(s){ return (s||"").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c])); }
+
+  function setStatus(msg, cls=""){
+    status.className = "status " + cls;
+    status.innerHTML = msg;
+  }
+
+  // --- Diktat ---
+  function speak(text){
+    if (!("speechSynthesis" in window)){ setStatus("🔇 Nettleseren støtter ikke opplesing.", ""); return; }
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = "nb-NO";
+    const vs = speechSynthesis.getVoices();
+    const nb = vs.find(v => /nb|no/i.test(v.lang));
+    if (nb) u.voice = nb;
+    u.rate = 0.9; u.pitch = 1.0;
+    try { speechSynthesis.cancel(); speechSynthesis.speak(u); } catch(e){}
+  }
+
+  function newWord(autoSpeak=true){
+    currentWord = pickWord();
+    input.value = "";
+    input.focus();
+    updateFasit();
+    if (autoSpeak) speak(currentWord);
+    // Oppdater regelhint
+    ruleHint.textContent = (categorySel.value === "stor")
+      ? "I «Stor/liten bokstav» må store/små stemme nøyaktig. I de andre kategoriene ignoreres store/små."
+      : "Store/små bokstaver ignoreres i denne kategorien. Bindestrek, diakritikk og staving må være riktig.";
+    setStatus("", "");
+  }
+
+  function updateFasit(){
+    if (showAnswer.checked && currentWord){
+      fasitText.textContent = currentWord;
+      fasitWrap.style.display = "";
+    } else {
+      fasitWrap.style.display = "none";
+    }
+  }
+
+  function isCorrect(answer){
+    if (!currentWord) return false;
+    const cat = categorySel.value;
+    let a = normalize(answer);
+    let t = normalize(currentWord);
+    if (cat !== "stor"){ a = a.toLowerCase(); t = t.toLowerCase(); }
+    return a === t;
+  }
+
+  function check(){
+    if (!currentWord) newWord(false);
+    const ans = input.value;
+    if (isCorrect(ans)){
+      corrects++; okCountEl.textContent = corrects;
+      setStatus("✅ Riktig: <b>"+esc(currentWord)+"</b>", "ok");
+      // Nytt ord automatisk etter en liten pause
+      setTimeout(()=> newWord(true), 600);
+    } else {
+      wrongs++; badCountEl.textContent = wrongs;
+      setStatus("❌ Feil. Prøv igjen.", "bad");
+    }
+  }
+
+  // --- Eventer ---
+  btnHear.addEventListener("click", ()=>{ if (!currentWord) newWord(false); speak(currentWord); });
+  btnNext.addEventListener("click", ()=> newWord(true));
+  btnSubmit.addEventListener("click", check);
+  input.addEventListener("keydown", e=>{ if (e.key === "Enter"){ e.preventDefault(); check(); } });
+  showAnswer.addEventListener("change", updateFasit);
+  categorySel.addEventListener("change", ()=> newWord(true));
+  if ("speechSynthesis" in window){ speechSynthesis.onvoiceschanged = ()=>{}; }
+
+  // --- Init ---
+  newWord(false);
+})();
+</script>
+</body>
+</html>
